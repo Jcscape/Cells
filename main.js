@@ -42,6 +42,8 @@ const forceOffsetValueSpan = document.getElementById('force-offset-value');
 const regenButton = document.getElementById('regen-button');
 const resetButton = document.getElementById('reset-button');
 const rexButton = document.getElementById('rex-button');
+const fractalButton = document.getElementById('fractal-button');
+const pauseButton = document.getElementById('pause-button');
 
 // Variable global para el desplazamiento con las flechas
 export let wrappingMovement = 10;
@@ -61,6 +63,7 @@ let isRecording = false;
 let simulationFrameCount = 0;
 let lastCaptureTime = 0;
 const desiredCaptureInterval = 1000 / 60; // 60 frames per second
+let paused = false;
 
 document.addEventListener('DOMContentLoaded', async () => {
     await GPU.setupWebGPU('canvas');
@@ -116,6 +119,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         const controlsDiv = document.querySelector('.controls');
         const toggleBtn = controlsDiv.querySelector('button');
         if (toggleBtn) toggleBtn.click();
+        return;
+    }
+    // Tecla F: inicializar partículas con patrón fractal
+    if (key === 'f' || key === 'F') {
+        event.preventDefault();
+        fractalButton.click();
+        return;
+    }
+    // Tecla P: pausar/reanudar la simulación
+    if (key === 'p' || key === 'P') {
+        event.preventDefault();
+        pauseButton.click();
         return;
     }
 });
@@ -380,6 +395,15 @@ function addEventListeners() {
 
     resetButton.addEventListener('click', () => {
         GPU.initializeParticles();
+    });
+
+    fractalButton.addEventListener('click', () => {
+        GPU.initializeFractalParticles();
+    });
+
+    pauseButton.addEventListener('click', () => {
+        paused = GPU.togglePause();
+        pauseButton.textContent = paused ? 'RESUME' : 'PAUSE';
     });
 
     window.addEventListener('resize', () => {

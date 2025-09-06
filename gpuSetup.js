@@ -23,6 +23,9 @@ export let forceMultiplier = 2.33;
 export let balance = 0.79;
 export let forceOffset = 1.0;
 
+// Estado de pausa de la simulación
+export let paused = false;
+
 export let canvasWidth = window.innerWidth;
 export let canvasHeight = window.innerHeight;
 
@@ -233,6 +236,81 @@ export function initializeParticles() {
     }
 }
 
+// Inicializa las partículas siguiendo un patrón fractal sencillo basado
+// en el conjunto de Mandelbrot. Los puntos que pertenecen al conjunto se
+// utilizan como posiciones iniciales; el resto se rellenan aleatoriamente
+// para garantizar que todas las partículas estén presentes.
+export function initializeFractalParticles() {
+    const newParticles = new ArrayBuffer(PARTICLE_COUNT * particleStructSize);
+    const newParticleFloats = new Float32Array(newParticles);
+    const newParticleUints = new Uint32Array(newParticles);
+
+    const typeCounts = new Array(numParticleTypes).fill(0);
+
+    let i = 0;
+    let attempts = 0;
+    const maxAttempts = PARTICLE_COUNT * 20;
+    const maxIter = 50;
+
+    while (i < PARTICLE_COUNT && attempts < maxAttempts) {
+        attempts++;
+        const x = Math.random() * canvasWidth;
+        const y = Math.random() * canvasHeight;
+
+        // Mapear al plano complejo
+        let cx = (x / canvasWidth) * 3.5 - 2.5;
+        let cy = (y / canvasHeight) * 2.0 - 1.0;
+        let zx = 0, zy = 0, iter = 0;
+        while (zx * zx + zy * zy <= 4 && iter < maxIter) {
+            const xTemp = zx * zx - zy * zy + cx;
+            zy = 2 * zx * zy + cy;
+            zx = xTemp;
+            iter++;
+        }
+        if (iter === maxIter) {
+            const floatBase = i * 8;
+            const uintBase = i * 8;
+            newParticleFloats[floatBase + 0] = x;
+            newParticleFloats[floatBase + 1] = y;
+            newParticleFloats[floatBase + 2] = 0;
+            newParticleFloats[floatBase + 3] = 0;
+            newParticleFloats[floatBase + 4] = 0;
+            newParticleFloats[floatBase + 5] = 0;
+            const ptype = Math.floor(Math.random() * numParticleTypes);
+            newParticleUints[uintBase + 6] = ptype;
+            newParticleUints[uintBase + 7] = 0;
+            typeCounts[ptype]++;
+            i++;
+        }
+    }
+
+    // Rellenar el resto con posiciones aleatorias si no se alcanzó el total
+    for (; i < PARTICLE_COUNT; i++) {
+        const floatBase = i * 8;
+        const uintBase = i * 8;
+        newParticleFloats[floatBase + 0] = Math.random() * canvasWidth;
+        newParticleFloats[floatBase + 1] = Math.random() * canvasHeight;
+        newParticleFloats[floatBase + 2] = 0;
+        newParticleFloats[floatBase + 3] = 0;
+        newParticleFloats[floatBase + 4] = 0;
+        newParticleFloats[floatBase + 5] = 0;
+        const ptype = Math.floor(Math.random() * numParticleTypes);
+        newParticleUints[uintBase + 6] = ptype;
+        newParticleUints[uintBase + 7] = 0;
+        typeCounts[ptype]++;
+    }
+
+    console.log("Fractal ptype distribution:", typeCounts);
+
+    particles = newParticles;
+    particleFloats = newParticleFloats;
+    particleUints = newParticleUints;
+
+    if (typeof device !== 'undefined' && particleBuffer) {
+        device.queue.writeBuffer(particleBuffer, 0, particles);
+    }
+}
+
 export function initializeRadioByType() {
     radioByType = new Float32Array(numParticleTypes);
     for (let i = 0; i < numParticleTypes; i++) {
@@ -311,25 +389,27 @@ export function createPipelines() {
 // --- Bucle de renderizado ---
 export function renderSimulationFrame() {
     const encoder = device.createCommandEncoder();
-    const computePass = encoder.beginComputePass();
-    computePass.setPipeline(simPipeline);
-    computePass.setBindGroup(0, simBindGroup);
-    computePass.dispatchWorkgroups(Math.ceil(PARTICLE_COUNT / 64));
-    computePass.end();
+    if (!paused) {
+        const computePass = encoder.beginComputePass();
+        computePass.setPipeline(simPipeline);
+        computePass.setBindGroup(0, simBindGroup);
+        computePass.dispatchWorkgroups(Math.ceil(PARTICLE_COUNT / 64));
+        computePass.end();
 
-    // Swap the neighbor count buffers for next frame
-    useBufferAasInput = !useBufferAasInput;
-    // Re-create the bind group with the swapped buffer
-    simBindGroup = device.createBindGroup({
-        layout: simPipeline.getBindGroupLayout(0),
-        entries: [
-            { binding: 0, resource: { buffer: particleBuffer } },
-            { binding: 1, resource: { buffer: forceTableBuffer } },
-            { binding: 2, resource: { buffer: simParamsBuffer } },
-            { binding: 3, resource: { buffer: radioByTypeBuffer } },
-            { binding: 4, resource: { buffer: useBufferAasInput ? previousNeighborCountsBufferA : previousNeighborCountsBufferB } },
-        ],
-    });
+        // Swap the neighbor count buffers for next frame
+        useBufferAasInput = !useBufferAasInput;
+        // Re-create the bind group with the swapped buffer
+        simBindGroup = device.createBindGroup({
+            layout: simPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: particleBuffer } },
+                { binding: 1, resource: { buffer: forceTableBuffer } },
+                { binding: 2, resource: { buffer: simParamsBuffer } },
+                { binding: 3, resource: { buffer: radioByTypeBuffer } },
+                { binding: 4, resource: { buffer: useBufferAasInput ? previousNeighborCountsBufferA : previousNeighborCountsBufferB } },
+            ],
+        });
+    }
 
     const renderPass = encoder.beginRenderPass({
         colorAttachments: [
@@ -343,9 +423,14 @@ export function renderSimulationFrame() {
     });
     renderPass.setPipeline(renderPipeline);
     renderPass.setBindGroup(0, renderBindGroup);
-    renderPass.draw(PARTICLE_COUNT * 4);
-    renderPass.end();
-    device.queue.submit([encoder.finish()]);
+        renderPass.draw(PARTICLE_COUNT * 4);
+        renderPass.end();
+        device.queue.submit([encoder.finish()]);
+}
+
+export function togglePause() {
+    paused = !paused;
+    return paused;
 }
 
 // --- Setter functions for external modification ---
